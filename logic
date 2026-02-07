@@ -1,0 +1,244 @@
+local ServerScriptService = game:GetService("ServerScriptService")
+local Settings = require(ServerScriptService:WaitForChild("47 AC"):WaitForChild("Main"):WaitForChild("Settings"))
+
+--//////////////////////////////////////////////////////
+--// SERVICES
+--//////////////////////////////////////////////////////
+
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local RunService = game:GetService("RunService")
+
+--//////////////////////////////////////////////////////
+--// HELPERS
+--//////////////////////////////////////////////////////
+
+local function logToWebhook(player, reason)
+	if not Settings.Checks.Webhook or Settings.WEBHOOK_URL == "" then return end
+
+	local data = {
+		username = "47s AntiCheat",
+		embeds = {{
+			title = "Cheat Detection",
+			description =
+				"**Player:** "..player.Name..
+				"\n**UserId:** "..player.UserId..
+				"\n**Reason:** "..reason,
+			color = 16711680,
+			timestamp = DateTime.now():ToIsoDate(),
+		}}
+	}
+
+	task.spawn(function()
+		pcall(function()
+			HttpService:PostAsync(Settings.WEBHOOK_URL, HttpService:JSONEncode(data))
+		end)
+	end)
+end
+
+local function onFloor(hum)
+	return hum.FloorMaterial ~= Enum.Material.Air
+end
+
+local function destroyMovers(root)
+	for _,v in ipairs(root:GetChildren()) do
+		if v:IsA("BodyVelocity")
+			or v:IsA("BodyGyro")
+			or v:IsA("LinearVelocity")
+			or v:IsA("AngularVelocity") then
+			v:Destroy()
+		end
+	end
+end
+
+--//////////////////////////////////////////////////////
+--// MAIN
+--//////////////////////////////////////////////////////
+
+Players.PlayerAdded:Connect(function(player)
+	player.CharacterAdded:Connect(function(character)
+		task.wait(1)
+
+		local hum = character:WaitForChild("Humanoid")
+		local root = character:WaitForChild("HumanoidRootPart")
+
+		local lastPos = root.Position
+		local lastTime = tick()
+		local lastGround = tick()
+
+		local lastJump = 0
+		local jumpCount = 0
+		local lastAirJump = 0
+		local swimAirStart = 0
+
+		local hoverFrames = 0
+		local lastY = root.Position.Y
+
+		--================ SPEED =================--
+		task.spawn(function()
+			while player.Parent do
+				task.wait(0.08)
+				if not Settings.Checks.Speed then continue end
+
+				local dt = tick() - lastTime
+				local dist = (Vector3.new(root.Position.X,0,root.Position.Z)
+					- Vector3.new(lastPos.X,0,lastPos.Z)).Magnitude
+
+				if dist / math.max(dt,0.01) > Settings.SpeedThreshold then
+					if Settings.AnticheatLagBack then root.Position = lastPos end
+					if Settings.BlockFully then hum.WalkSpeed = 16 end
+					if Settings.AnticheatDebug then warn("Speed", player.Name) end
+					logToWebhook(player, "Speed Hack")
+				end
+
+				lastPos = root.Position
+				lastTime = tick()
+			end
+		end)
+
+		--================ HARD FLY + HOVER BLOCK =================--
+		RunService.Heartbeat:Connect(function()
+			if not player.Parent or not Settings.Checks.Fly then return end
+
+			if onFloor(hum) then
+				lastGround = tick()
+				hoverFrames = 0
+				lastY = root.Position.Y
+				return
+			end
+
+			if tick() - lastGround > Settings.FlyAirTime then
+				destroyMovers(root)
+				if Settings.BlockFully then
+					hum:ChangeState(Enum.HumanoidStateType.Freefall)
+					root.Velocity = Vector3.new(0,-80,0)
+				end
+				if Settings.AnticheatLagBack then
+					root.Position = lastPos
+				end
+				if Settings.AnticheatDebug then warn("Fly", player.Name) end
+				logToWebhook(player, "Fly")
+			end
+
+			local yDiff = math.abs(root.Position.Y - lastY)
+			if yDiff < Settings.HoverYDiff then
+				hoverFrames += 1
+			else
+				hoverFrames = math.max(hoverFrames - 2, 0)
+			end
+
+			if hoverFrames >= Settings.HoverFramesRequired then
+				destroyMovers(root)
+				if Settings.BlockFully then
+					hum:ChangeState(Enum.HumanoidStateType.Freefall)
+					root.Velocity = Vector3.new(0,-100,0)
+				end
+				if Settings.AnticheatLagBack then
+					root.CFrame = root.CFrame * CFrame.new(0,-3,0)
+				end
+				if Settings.AnticheatDebug then warn("Hover Fly", player.Name) end
+				logToWebhook(player, "Hover Fly")
+				hoverFrames = 0
+			end
+
+			lastY = root.Position.Y
+		end)
+
+		--================ INFINITE JUMP =================--
+		task.spawn(function()
+			while player.Parent do
+				task.wait(0.1)
+				if not Settings.Checks.Jump then continue end
+
+				if hum:GetState() == Enum.HumanoidStateType.Jumping and not onFloor(hum) then
+					local t = tick()
+					if t - lastAirJump < Settings.InfJumpDelay then
+						if Settings.AnticheatLagBack then root.Position = lastPos end
+						if Settings.BlockFully then hum:ChangeState(Enum.HumanoidStateType.Freefall) end
+						if Settings.AnticheatDebug then warn("Infinite Jump", player.Name) end
+						logToWebhook(player, "Infinite Jump")
+					end
+					lastAirJump = t
+				end
+			end
+		end)
+
+		--================ JUMP SPAM =================--
+		task.spawn(function()
+			while player.Parent do
+				task.wait(0.25)
+				if not Settings.Checks.Jump then continue end
+
+				if hum:GetState() == Enum.HumanoidStateType.Jumping then
+					local t = tick()
+					if t - lastJump < Settings.JumpSpamDelay then
+						jumpCount += 1
+						if jumpCount >= Settings.JumpSpamLimit then
+							if Settings.AnticheatLagBack then root.Position = lastPos end
+							if Settings.AnticheatDebug then warn("Jump Spam", player.Name) end
+							logToWebhook(player, "Jump Spam")
+							jumpCount = 0
+						end
+					else
+						jumpCount = 0
+					end
+					lastJump = t
+				end
+			end
+		end)
+
+		--================ SWIM IN AIR =================--
+		task.spawn(function()
+			while player.Parent do
+				task.wait(0.15)
+				if not Settings.Checks.Fly then continue end
+
+				if hum:GetState() == Enum.HumanoidStateType.Swimming and not onFloor(hum) then
+					if swimAirStart == 0 then swimAirStart = tick() end
+					if tick() - swimAirStart > Settings.SwimAirLimit then
+						destroyMovers(root)
+						if Settings.BlockFully then hum:ChangeState(Enum.HumanoidStateType.Freefall) end
+						if Settings.AnticheatLagBack then root.Position = lastPos end
+						if Settings.AnticheatDebug then warn("Swim In Air", player.Name) end
+						logToWebhook(player, "Swim In Air")
+					end
+				else
+					swimAirStart = 0
+				end
+			end
+		end)
+
+		--================ TELEPORT =================--
+		task.spawn(function()
+			while player.Parent do
+				task.wait(0.25)
+				if not Settings.Checks.Teleport then continue end
+
+				local dt = tick() - lastTime
+				local dist = (root.Position - lastPos).Magnitude
+
+				if dist / math.max(dt,0.01) > Settings.TeleportThreshold then
+					if Settings.AnticheatLagBack then root.Position = lastPos end
+					if Settings.AnticheatDebug then warn("Teleport", player.Name) end
+					logToWebhook(player, "Teleport")
+				end
+
+				lastPos = root.Position
+				lastTime = tick()
+			end
+		end)
+
+		--================ HEALTH =================--
+		task.spawn(function()
+			while player.Parent do
+				task.wait(0.2)
+				if not Settings.Checks.Improbable then continue end
+
+				if hum.Health > hum.MaxHealth or hum.Health < 0 then
+					logToWebhook(player, "Health Manipulation")
+					player:Kick("Health manipulation detected")
+				end
+			end
+		end)
+	end)
+end)
